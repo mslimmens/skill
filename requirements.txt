@@ -1,4 +1,5 @@
 attrs==26.1.0
+beautifulsoup4==4.15.0
 certifi==2026.2.25
 charset-normalizer==3.4.7
 coloredlogs==15.0.1
@@ -28,6 +29,7 @@ opencv-python-headless==4.13.0.92
 packaging==26.1
 pillow==11.3.0
 platformdirs==4.9.6
+playwright==1.55.0
 pooch==1.9.0
 proglog==0.1.12
 protobuf==7.34.1

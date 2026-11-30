@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Empleos detectados</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --fondo: #f3f5f7;
+      --texto: #17202a;
+      --muted: #667085;
+      --borde: #dde3ea;
+      --primario: #185adb;
+      --verde: #137333;
+      --verde-fondo: #eaf6ed;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--fondo);
+      color: var(--texto);
+      font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      background: rgba(255, 255, 255, .96);
+      border-bottom: 1px solid var(--borde);
+      padding: 18px max(20px, calc((100vw - 1180px) / 2));
+    }
+    h1 { margin: 0 0 14px; font-size: 24px; }
+    .encabezado { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .encabezado h1 { margin: 0 0 14px; }
+    .botonesEncabezado { display: flex; gap: 8px; align-items: center; }
+    #agregarEmpresa {
+      min-height: 40px;
+      padding: 8px 14px;
+      border: 0;
+      border-radius: 8px;
+      background: var(--primario);
+      color: white;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    #actualizarEmpleos {
+      min-height: 40px;
+      padding: 8px 14px;
+      border: 0;
+      border-radius: 8px;
+      background: var(--verde);
+      color: white;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    #actualizarEmpleos:disabled { opacity: .6; cursor: wait; }
+    .controles { display: flex; gap: 10px; flex-wrap: wrap; }
+    input, select, button {
+      min-height: 40px;
+      border: 1px solid var(--borde);
+      border-radius: 8px;
+      background: white;
+      color: var(--texto);
+      font: inherit;
+    }
+    input { flex: 1 1 260px; padding: 8px 12px; }
+    select { padding: 8px 12px; }
+    main {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+    #estado { color: var(--muted); margin: 8px 0 16px; }
+    #estadoScraper {
+      display: none;
+      margin: 0 0 16px;
+      padding: 12px;
+      border: 1px solid var(--borde);
+      border-radius: 8px;
+      background: white;
+    }
+    #salidaScraper {
+      max-height: 220px;
+      overflow: auto;
+      margin: 8px 0 0;
+      white-space: pre-wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    #lista {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 14px;
+    }
+    .tarjeta {
+      background: white;
+      border: 1px solid var(--borde);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 2px 8px rgba(20, 32, 45, .04);
+    }
+    .tarjeta.aprobado { border-color: #b7dbc1; background: #fbfffc; }
+    .marca {
+      color: var(--primario);
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+    }
+    h2 { margin: 0; font-size: 17px; line-height: 1.35; }
+    .meta { color: var(--muted); font-size: 13px; line-height: 1.5; }
+    .acciones { margin-top: auto; display: flex; gap: 8px; }
+    .acciones button, .acciones a, .acciones select {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 1;
+      min-height: 40px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      text-decoration: none;
+      font-weight: 700;
+      border: 1px solid var(--borde);
+      background: white;
+      color: var(--texto);
+      cursor: pointer;
+    }
+    .acciones .detalle { background: var(--primario); color: white; border-color: var(--primario); }
+    dialog {
+      width: min(760px, calc(100vw - 32px));
+      max-height: calc(100vh - 32px);
+      border: 0;
+      border-radius: 12px;
+      padding: 0;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, .25);
+    }
+    dialog .contenido { padding: 20px; }
+    dialog h2 { margin-bottom: 8px; }
+    #detalleTexto {
+      white-space: pre-wrap;
+      max-height: 55vh;
+      overflow: auto;
+      line-height: 1.55;
+      color: #344054;
+    }
+    dialog form { text-align: right; }
+    .formulario {
+      display: grid;
+      gap: 12px;
+      margin: 16px 0;
+    }
+    .formulario label { display: grid; gap: 6px; font-weight: 700; }
+    .formulario input { width: 100%; flex: unset; }
+    .formulario .guardar {
+      border: 0;
+      background: var(--primario);
+      color: white;
+      font-weight: 700;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="encabezado">
+      <h1>Empleos detectados</h1>
+      <div class="botonesEncabezado">
+        <button type="button" id="actualizarEmpleos">Actualizar empleos</button>
+        <button type="button" id="agregarEmpresa">Agregar empresa</button>
+      </div>
+    </div>
+    <div class="controles">
+      <input id="busqueda" type="search" placeholder="Buscar puesto, marca o ubicación">
+      <select id="filtro">
+        <option value="todos">Todos</option>
+        <option value="pendiente">Pendientes</option>
+        <option value="postulado">Ya postulados</option>
+        <option value="no_me_interesa">No me interesan</option>
+      </select>
+      <select id="filtroEmpresa" aria-label="Filtrar por empresa">
+        <option value="">Todas las empresas</option>
+      </select>
+    </div>
+  </header>
+  <main>
+    <section id="estadoScraper" aria-live="polite">
+      <strong id="estadoScraperTexto"></strong>
+      <pre id="salidaScraper"></pre>
+    </section>
+    <div id="estado">Cargando empleos...</div>
+    <div id="lista"></div>
+  </main>
+
+  <dialog id="modalEmpresa">
+    <div class="contenido">
+      <h2>Agregar empresa</h2>
+      <form id="formEmpresa" class="formulario">
+        <label>
+          Empresa
+          <input id="nombreEmpresa" name="marca" type="text" required placeholder="Ej: Mercado Libre">
+        </label>
+        <label>
+          Link de empleos
+          <input id="linkEmpresa" name="link" type="url" required placeholder="https://empresa.hiringroom.com/jobs">
+        </label>
+        <button class="guardar" type="submit">Guardar empresa</button>
+      </form>
+      <form method="dialog" style="text-align:right"><button>Cancelar</button></form>
+    </div>
+  </dialog>
+
+  <dialog id="modal">
+    <div class="contenido">
+      <h2 id="detalleTitulo"></h2>
+      <div class="meta" id="detalleMeta"></div>
+      <p id="detalleTexto"></p>
+      <form method="dialog"><button>Cerrar</button></form>
+    </div>
+  </dialog>
+
+  <script>
+    let empleos = [];
+    let intervaloScraper;
+
+    function escapar(texto) {
+      const elemento = document.createElement("span");
+      elemento.textContent = texto ?? "";
+      return elemento.innerHTML;
+    }
+
+    function obtenerEstado(empleo) {
+      if (empleo.postulado === "si") return "postulado";
+      if (empleo.no_me_interesa === "si") return "no_me_interesa";
+      return "pendiente";
+    }
+
+    function renderizar() {
+      const texto = document.getElementById("busqueda").value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      const filtro = document.getElementById("filtro").value;
+      const empresa = document.getElementById("filtroEmpresa").value;
+      const filtrados = empleos.filter((empleo) => {
+        const coincideEstado = filtro === "todos" || obtenerEstado(empleo) === filtro;
+        const coincideEmpresa = !empresa || empleo.marca === empresa;
+        const contenido = `${empleo.marca} ${empleo.puesto} ${empleo.ubicacion} ${empleo.modalidad}`
+          .toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        return coincideEstado && coincideEmpresa && contenido.includes(texto);
+      });
+
+      document.getElementById("estado").textContent =
+        `${filtrados.length} empleo${filtrados.length === 1 ? "" : "s"} encontrado${filtrados.length === 1 ? "" : "s"}`;
+
+      document.getElementById("lista").innerHTML = filtrados.map((empleo) => {
+        const estado = obtenerEstado(empleo);
+        return `
+          <article class="tarjeta ${empleo.postulado === "si" ? "aprobado" : ""}">
+            <div class="marca">${escapar(empleo.marca)}</div>
+            <h2>${escapar(empleo.puesto || "Sin título")}</h2>
+            <div class="meta">
+              ${escapar(empleo.ubicacion || "Ubicación no informada")}<br>
+              ${escapar(empleo.modalidad || "Modalidad no informada")}<br>
+              Detectado: ${escapar(empleo.fecha_deteccion)}
+            </div>
+            <div class="acciones">
+              <select aria-label="Estado del empleo" onchange="actualizarEstado(${empleo.id}, this.value)">
+                <option value="pendiente" ${estado === "pendiente" ? "selected" : ""}>Pendiente</option>
+                <option value="postulado" ${estado === "postulado" ? "selected" : ""}>Postulado</option>
+                <option value="no_me_interesa" ${estado === "no_me_interesa" ? "selected" : ""}>No me interesa</option>
+              </select>
+              <button type="button" class="detalle" onclick="mostrarDetalle(${empleo.id})">Ver detalle</button>
+            </div>
+          </article>
+        `;
+      }).join("");
+    }
+
+    async function actualizarEstado(id, estado) {
+      try {
+        const respuesta = await fetch(`/api/empleos/${id}/estado`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({estado})
+        });
+        if (!respuesta.ok) {
+          const datos = await respuesta.json().catch(() => ({}));
+          alert(datos.error || "No se pudo actualizar el empleo.");
+          renderizar();
+          return;
+        }
+        empleos[id].postulado = estado === "postulado" ? "si" : "no";
+        empleos[id].no_me_interesa = estado === "no_me_interesa" ? "si" : "no";
+        renderizar();
+      } catch {
+        alert("No se pudo comunicar con el servidor local.");
+        renderizar();
+      }
+    }
+
+    function mostrarDetalle(id) {
+      const empleo = empleos[id];
+      document.getElementById("detalleTitulo").textContent = empleo.puesto || "Sin título";
+      document.getElementById("detalleMeta").textContent =
+        `${empleo.marca} · ${empleo.ubicacion || "Ubicación no informada"} · ${empleo.modalidad || "Modalidad no informada"}`;
+      document.getElementById("detalleTexto").textContent = empleo.descripcion || "Sin descripción.";
+
+      const enlace = document.createElement("a");
+      enlace.href = empleo.link;
+      enlace.target = "_blank";
+      enlace.rel = "noopener";
+      enlace.textContent = "Abrir publicación";
+      const acciones = document.querySelector("#modal form");
+      acciones.querySelector("a")?.remove();
+      acciones.insertBefore(enlace, acciones.firstChild);
+      document.getElementById("modal").showModal();
+    }
+
+    document.getElementById("busqueda").addEventListener("input", renderizar);
+    document.getElementById("filtro").addEventListener("change", renderizar);
+    document.getElementById("filtroEmpresa").addEventListener("change", renderizar);
+    document.getElementById("actualizarEmpleos").addEventListener("click", async () => {
+      const boton = document.getElementById("actualizarEmpleos");
+      boton.disabled = true;
+      try {
+        const respuesta = await fetch("/api/scraper", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: "{}"
+        });
+        const resultado = await respuesta.json().catch(() => ({}));
+        if (!respuesta.ok) {
+          alert(resultado.error || "No se pudo iniciar el scraper.");
+          boton.disabled = false;
+          return;
+        }
+        monitorearScraper();
+      } catch {
+        alert("No se pudo comunicar con el servidor local.");
+        boton.disabled = false;
+      }
+    });
+    document.getElementById("agregarEmpresa").addEventListener("click", () => {
+      document.getElementById("formEmpresa").reset();
+      document.getElementById("modalEmpresa").showModal();
+      document.getElementById("nombreEmpresa").focus();
+    });
+    document.getElementById("formEmpresa").addEventListener("submit", async (evento) => {
+      evento.preventDefault();
+      const datos = {
+        marca: document.getElementById("nombreEmpresa").value,
+        link: document.getElementById("linkEmpresa").value
+      };
+      const respuesta = await fetch("/api/marcas", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(datos)
+      });
+      const resultado = await respuesta.json().catch(() => ({}));
+      if (!respuesta.ok) {
+        alert(resultado.error || "No se pudo agregar la empresa.");
+        return;
+      }
+      document.getElementById("modalEmpresa").close();
+      alert("Empresa agregada correctamente.");
+    });
+
+    async function consultarScraper() {
+      const respuesta = await fetch("/api/scraper");
+      if (!respuesta.ok) throw new Error("No se pudo consultar el estado del scraper.");
+      return respuesta.json();
+    }
+
+    function mostrarEstadoScraper(estado) {
+      const panel = document.getElementById("estadoScraper");
+      const texto = document.getElementById("estadoScraperTexto");
+      const boton = document.getElementById("actualizarEmpleos");
+      panel.style.display = "block";
+      boton.disabled = estado.status === "running";
+      if (estado.status === "running") {
+        texto.textContent = "Actualizando empleos... Puede tardar unos minutos.";
+      } else if (estado.status === "completed") {
+        texto.textContent = "Actualización finalizada.";
+      } else if (estado.status === "error") {
+        texto.textContent = `El scraper terminó con errores (código ${estado.return_code ?? "desconocido"}).`;
+      } else {
+        texto.textContent = "Scraper listo para ejecutar.";
+      }
+      document.getElementById("salidaScraper").textContent = (estado.output || []).join("\n");
+      const salida = document.getElementById("salidaScraper");
+      salida.scrollTop = salida.scrollHeight;
+    }
+
+    async function monitorearScraper() {
+      clearInterval(intervaloScraper);
+      const actualizarEstado = async () => {
+        try {
+          const estado = await consultarScraper();
+          mostrarEstadoScraper(estado);
+          if (estado.status !== "running") {
+            clearInterval(intervaloScraper);
+            if (estado.status === "completed") await cargarEmpleos();
+          }
+        } catch {
+          document.getElementById("estadoScraperTexto").textContent =
+            "No se pudo consultar el estado del scraper.";
+        }
+      };
+      await actualizarEstado();
+      intervaloScraper = setInterval(actualizarEstado, 2000);
+    }
+
+    async function cargarEmpleos() {
+      const respuesta = await fetch("/api/empleos");
+      if (!respuesta.ok) throw new Error("No se pudieron cargar los empleos.");
+      const datos = await respuesta.json();
+      empleos = datos.empleos;
+      const selector = document.getElementById("filtroEmpresa");
+      const empresaSeleccionada = selector.value;
+      const empresas = [...new Set(empleos.map((empleo) => empleo.marca).filter(Boolean))]
+        .sort((a, b) => a.localeCompare(b, "es", {sensitivity: "base"}));
+      selector.replaceChildren(new Option("Todas las empresas", ""));
+      empresas.forEach((empresa) => selector.add(new Option(empresa, empresa)));
+      if (empresas.includes(empresaSeleccionada)) selector.value = empresaSeleccionada;
+      renderizar();
+    }
+
+    cargarEmpleos()
+      .catch(() => {
+        document.getElementById("estado").textContent = "No se pudieron cargar los empleos.";
+      });
+
+    consultarScraper()
+      .then((estado) => {
+        if (estado.status === "running") monitorearScraper();
+        else if (estado.status !== "idle") mostrarEstadoScraper(estado);
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>
