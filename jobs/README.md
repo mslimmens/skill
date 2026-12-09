@@ -30,12 +30,15 @@ Abrí http://127.0.0.1:8000 en el navegador. Para apagar el servidor, volvé a l
 
 ## Agregar una empresa y actualizar empleos
 
-1. En la interfaz, elegí **Agregar empresa** e ingresá el nombre y el link del portal de HiringRoom.
+1. En la interfaz, elegí **Agregar empresa** e ingresá el nombre y el link de su página de empleos.
 2. Presioná **Guardar empresa**. Se añade a `marcas.csv`.
-3. Presioná **Actualizar empleos**. El scraper consulta todas las empresas configuradas en `marcas.csv`, incluida la nueva, y agrega las vacantes que todavía no están registradas.
-4. El estado y la salida del proceso aparecen en la interfaz. Al finalizar, se actualiza la lista.
+3. En **Actualizar: todas las empresas**, dejá seleccionadas todas o elegí una o varias empresas para limitar la ejecución. El scraper identifica HiringRoom y Pandapé y usa sus extractores correspondientes; para otros dominios usa un extractor genérico de HTML.
+4. Las vacantes nuevas se agregan a `empleos_base.csv`, sin duplicar las existentes y conservando el estado de postulación.
+5. El estado y la salida del proceso aparecen en la interfaz. Al finalizar, se actualiza la lista.
 
 El botón también sirve para volver a consultar las empresas existentes en cualquier momento. Las vacantes ya registradas no se duplican y se conserva su estado de postulación.
+
+Provincia NET, METROPOL y Long-in-farma usan Pandapé: se detectan las publicaciones `/Detail/<id>` y se extraen los datos visibles del detalle. Día y YPF tienen extractores de metadatos propios sobre sus listados y publicaciones. SuccessFactors y Workday se reconocen y usan el extractor genérico mientras no necesiten un manejo adicional. Cada portal puede tener una estructura distinta y requerir un adaptador propio en `scraper_hiringroom.py`: se agregan funciones de extracción para listado y detalle y se registra el adaptador en `ADAPTADORES` y `tipo_portal`. Si un sitio deniega o limita el acceso (HTTP 401/403/429), no se intenta eludirlo: se informa en la salida y se omite el listado; si solo está restringido un detalle, se conserva el enlace y el título detectado.
 
 En cada empleo podés cambiar el estado desde el desplegable: **Pendiente**, **Postulado** o **No me interesa**. El filtro **No me interesan** permite ver solo los empleos descartados; el estado se conserva en `empleos_base.csv` y al volver a ejecutar el scraper.
 

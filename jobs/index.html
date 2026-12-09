@@ -55,7 +55,7 @@
       cursor: pointer;
     }
     #actualizarEmpleos:disabled { opacity: .6; cursor: wait; }
-    .controles { display: flex; gap: 10px; flex-wrap: wrap; }
+    .controles { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
     input, select, button {
       min-height: 40px;
       border: 1px solid var(--borde);
@@ -66,6 +66,45 @@
     }
     input { flex: 1 1 260px; padding: 8px 12px; }
     select { padding: 8px 12px; }
+    .selectorScraper { position: relative; flex: 1 1 240px; }
+    .selectorScraper summary {
+      min-height: 40px;
+      padding: 8px 12px;
+      border: 1px solid var(--borde);
+      border-radius: 8px;
+      background: white;
+      cursor: pointer;
+      list-style: none;
+    }
+    .selectorScraper summary::-webkit-details-marker { display: none; }
+    .opcionesScraper {
+      position: absolute;
+      z-index: 20;
+      top: 44px;
+      left: 0;
+      width: min(340px, calc(100vw - 40px));
+      max-height: 280px;
+      overflow: auto;
+      padding: 8px;
+      border: 1px solid var(--borde);
+      border-radius: 8px;
+      background: white;
+      box-shadow: 0 8px 24px rgba(20, 32, 45, .12);
+    }
+    .opcionesScraper label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px;
+      cursor: pointer;
+    }
+    .opcionesScraper input {
+      width: 16px;
+      min-height: 0;
+      flex: 0 0 auto;
+      margin: 0;
+      padding: 0;
+    }
     main {
       max-width: 1180px;
       margin: 0 auto;
@@ -184,6 +223,13 @@
       <select id="filtroEmpresa" aria-label="Filtrar por empresa">
         <option value="">Todas las empresas</option>
       </select>
+      <details class="selectorScraper">
+        <summary id="resumenSelectorScraper">Actualizar: todas las empresas</summary>
+        <div class="opcionesScraper" id="opcionesScraper">
+          <label><input id="marcasTodas" type="checkbox" checked> Todas las empresas</label>
+          <div id="listaMarcasScraper"></div>
+        </div>
+      </details>
     </div>
   </header>
   <main>
@@ -205,7 +251,7 @@
         </label>
         <label>
           Link de empleos
-          <input id="linkEmpresa" name="link" type="url" required placeholder="https://empresa.hiringroom.com/jobs">
+          <input id="linkEmpresa" name="link" type="url" required placeholder="https://empresa.com/trabajos">
         </label>
         <button class="guardar" type="submit">Guardar empresa</button>
       </form>
@@ -277,6 +323,54 @@
       }).join("");
     }
 
+    function actualizarResumenMarcas() {
+      const todas = document.getElementById("marcasTodas").checked;
+      const seleccionadas = document.querySelectorAll(
+        "#listaMarcasScraper input:checked"
+      ).length;
+      document.getElementById("resumenSelectorScraper").textContent = todas
+        ? "Actualizar: todas las empresas"
+        : `Actualizar: ${seleccionadas} empresa${seleccionadas === 1 ? "" : "s"}`;
+    }
+
+    function configurarSelectorScraper(marcas) {
+      const lista = document.getElementById("listaMarcasScraper");
+      lista.replaceChildren();
+      marcas.forEach((marca) => {
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.value = marca.marca;
+        checkbox.addEventListener("change", () => {
+          const todas = document.getElementById("marcasTodas");
+          todas.checked = false;
+          if (!lista.querySelector("input:checked")) todas.checked = true;
+          actualizarResumenMarcas();
+        });
+        label.append(checkbox, document.createTextNode(marca.marca));
+        lista.append(label);
+      });
+      actualizarResumenMarcas();
+    }
+
+    async function cargarMarcasScraper() {
+      const respuesta = await fetch("/api/marcas");
+      if (!respuesta.ok) throw new Error("No se pudieron cargar las empresas.");
+      const datos = await respuesta.json();
+      configurarSelectorScraper(datos.marcas);
+    }
+
+    document.getElementById("marcasTodas").addEventListener("change", (evento) => {
+      if (evento.target.checked) {
+        document.querySelectorAll("#listaMarcasScraper input").forEach((checkbox) => {
+          checkbox.checked = false;
+        });
+      } else if (!document.querySelector("#listaMarcasScraper input:checked")) {
+        evento.target.checked = true;
+      }
+      actualizarResumenMarcas();
+    });
+
     async function actualizarEstado(id, estado) {
       try {
         const respuesta = await fetch(`/api/empleos/${id}/estado`, {
@@ -327,7 +421,12 @@
         const respuesta = await fetch("/api/scraper", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: "{}"
+          body: JSON.stringify({
+            marcas: document.getElementById("marcasTodas").checked
+              ? []
+              : [...document.querySelectorAll("#listaMarcasScraper input:checked")]
+                  .map((checkbox) => checkbox.value)
+          })
         });
         const resultado = await respuesta.json().catch(() => ({}));
         if (!respuesta.ok) {
@@ -363,6 +462,7 @@
         return;
       }
       document.getElementById("modalEmpresa").close();
+      await cargarMarcasScraper();
       alert("Empresa agregada correctamente.");
     });
 
@@ -430,6 +530,11 @@
       .catch(() => {
         document.getElementById("estado").textContent = "No se pudieron cargar los empleos.";
       });
+
+    cargarMarcasScraper().catch(() => {
+      document.getElementById("resumenSelectorScraper").textContent =
+        "No se pudieron cargar las empresas";
+    });
 
     consultarScraper()
       .then((estado) => {

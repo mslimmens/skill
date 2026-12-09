@@ -1,8 +1,11 @@
+import argparse
 import csv
+import json
+import re
 import time
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urljoin, urlparse, urlunparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
@@ -52,6 +55,27 @@ def cargar_marcas(ruta: Path) -> list[dict[str, str]]:
     return marcas
 
 
+def filtrar_marcas(
+    marcas: list[dict[str, str]],
+    seleccionadas: list[str] | None,
+) -> list[dict[str, str]]:
+    if seleccionadas is None:
+        return marcas
+    if not isinstance(seleccionadas, list) or any(
+        not isinstance(marca, str) for marca in seleccionadas
+    ):
+        raise ValueError("La selección de empresas debe contener solo nombres")
+    if not seleccionadas:
+        return marcas
+
+    seleccion = {marca.strip().casefold() for marca in seleccionadas}
+    disponibles = {item["marca"].casefold() for item in marcas}
+    desconocidas = seleccion - disponibles
+    if desconocidas:
+        raise ValueError(f"Empresas no registradas: {', '.join(sorted(desconocidas))}")
+    return [item for item in marcas if item["marca"].casefold() in seleccion]
+
+
 def cargar_base_existente(ruta: Path) -> dict[str, dict[str, str]]:
     """Devuelve un diccionario indexado por link normalizado."""
     if not ruta.exists():
@@ -62,7 +86,7 @@ def cargar_base_existente(ruta: Path) -> dict[str, dict[str, str]]:
             link_raw = (row.get("link") or "").strip()
             if not link_raw:
                 continue
-            key = normalizar_url(link_raw)
+            key = normalizar_url_empleo(link_raw)
             registros[key] = {col: (row.get(col) or "").strip() for col in BASE_COLUMNS}
             registros[key]["link"] = key
             if registros[key]["postulado"] not in {"si", "no"}:
@@ -151,11 +175,272 @@ def parsear_detalle_vacante(html: str, titulo_fallback: str) -> dict[str, str]:
     }
 
 
-def ejecutar_scraping() -> None:
-    marcas = cargar_marcas(MARCAS_CSV)
+def extraer_links_vacantes_generico(html: str, base_url: str) -> list[tuple[str, str]]:
+    """Busca enlaces de empleo en portales no soportados por un adaptador específico."""
+    soup = BeautifulSoup(html, "html.parser")
+    encontrados: list[tuple[str, str]] = []
+    vistos: set[str] = set()
+    host_base = (urlparse(base_url).hostname or "").lower()
+    rutas_listado = {
+        "/career", "/careers", "/empleo", "/empleos", "/job", "/jobs",
+        "/vacante", "/vacantes", "/positions", "/openings",
+    }
+    indicadores = (
+        "job", "career", "vacan", "emple", "position", "opening",
+        "trabajo", "oportunidad", "apply", "postul", "oferta",
+    )
+
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        full_url = normalizar_url_generica(urljoin(base_url, href))
+        parsed = urlparse(full_url)
+        if (parsed.hostname or "").lower() != host_base:
+            continue
+
+        path = parsed.path.lower().rstrip("/") or "/"
+        parametros = {key.lower() for key, _ in parse_qsl(parsed.query)}
+        query_identifica_puesto = any(
+            indicador in parametro
+            for parametro in parametros
+            for indicador in ("job", "vacan", "emple", "position", "opening", "posting")
+        )
+        texto = " ".join(a.get_text(" ", strip=True).split())
+        if (path in rutas_listado and not query_identifica_puesto) or not path.strip("/"):
+            continue
+        if not any(
+            indicador in path or indicador in texto.lower() or indicador in parsed.query.lower()
+            for indicador in indicadores
+        ):
+            continue
+        if full_url not in vistos:
+            vistos.add(full_url)
+            encontrados.append((texto, full_url))
+
+    return encontrados
+
+
+def extraer_links_vacantes_pandape(html: str, base_url: str) -> list[tuple[str, str]]:
+    """Obtiene las publicaciones Pandapé enlazadas como /Detail/<id>."""
+    soup = BeautifulSoup(html, "html.parser")
+    encontrados: list[tuple[str, str]] = []
+    vistos: set[str] = set()
+    host_base = (urlparse(base_url).hostname or "").lower()
+
+    for enlace in soup.find_all("a", href=True):
+        href = enlace["href"].strip()
+        full_url = normalizar_url_generica(urljoin(base_url, href))
+        parsed = urlparse(full_url)
+        if (parsed.hostname or "").lower() != host_base:
+            continue
+        if not re.fullmatch(r"/detail/\d+", parsed.path.rstrip("/"), re.IGNORECASE):
+            continue
+        if full_url in vistos:
+            continue
+
+        titulo = enlace.find(["h1", "h2", "h3", "h4"])
+        titulo_texto = " ".join(
+            (titulo or enlace).get_text(" ", strip=True).split()
+        )
+        vistos.add(full_url)
+        encontrados.append((titulo_texto, full_url))
+
+    return encontrados
+
+
+def parsear_detalle_pandape(html: str, titulo_fallback: str) -> dict[str, str]:
+    """Lee título, ubicación, modalidad y descripción de una publicación Pandapé."""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "nav", "footer", "header"]):
+        tag.decompose()
+
+    main = soup.find("main") or soup.body or soup
+    h1 = main.find("h1")
+    puesto = " ".join(h1.get_text(" ", strip=True).split()) if h1 else titulo_fallback
+    lineas = [
+        " ".join(line.split())
+        for line in main.get_text("\n", strip=True).splitlines()
+        if line.strip()
+    ]
+
+    ubicacion = ""
+    modalidad = ""
+    despues_del_titulo = False
+    for linea in lineas:
+        if h1 and linea == puesto:
+            despues_del_titulo = True
+            continue
+        low = linea.lower()
+        if any(m in low for m in ["híbrid", "hibrid", "presencial", "remot", "hybrid", "remote"]):
+            if not modalidad:
+                modalidad = linea
+            continue
+        if re.search(r"\b\d+\s+(puesto|puestos|position|positions)\b", low):
+            continue
+        if any(term in low for term in ["contrato ", "jornada ", "full day", "part time"]):
+            continue
+        if despues_del_titulo and not ubicacion and len(linea) < 100:
+            ubicacion = linea
+
+    return {
+        "puesto": puesto or "Sin título",
+        "ubicacion": ubicacion,
+        "modalidad": modalidad,
+        "descripcion": " | ".join(lineas)[:4000],
+    }
+
+
+def extraer_valor_etiquetado(lineas: list[str], etiqueta: str) -> str:
+    etiqueta_normalizada = etiqueta.casefold()
+    for indice, linea in enumerate(lineas):
+        if linea.casefold().startswith(etiqueta_normalizada):
+            restante = linea[len(etiqueta):].strip().lstrip(":").strip()
+            if restante:
+                return restante
+            if indice + 1 < len(lineas):
+                return lineas[indice + 1].strip().lstrip(":").strip()
+    return ""
+
+
+def parsear_detalle_dia(html: str, titulo_fallback: str) -> dict[str, str]:
+    detalle = parsear_detalle_generico(html, titulo_fallback)
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "nav", "footer", "header"]):
+        tag.decompose()
+    main = soup.find("main") or soup.body or soup
+    lineas = [
+        " ".join(line.split())
+        for line in main.get_text("\n", strip=True).splitlines()
+        if line.strip()
+    ]
+    detalle["ubicacion"] = (
+        extraer_valor_etiquetado(lineas, "Ubicación") or detalle["ubicacion"]
+    )
+    detalle["modalidad"] = (
+        extraer_valor_etiquetado(lineas, "Estado remoto") or detalle["modalidad"]
+    )
+    return detalle
+
+
+def parsear_detalle_ypf(html: str, titulo_fallback: str) -> dict[str, str]:
+    detalle = parsear_detalle_generico(html, titulo_fallback)
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "nav", "footer", "header"]):
+        tag.decompose()
+    main = soup.find("main") or soup.body or soup
+    lineas = [
+        " ".join(line.split())
+        for line in main.get_text("\n", strip=True).splitlines()
+        if line.strip()
+    ]
+    detalle["ubicacion"] = (
+        extraer_valor_etiquetado(lineas, "Lugar de trabajo")
+        or detalle["ubicacion"]
+    )
+    detalle["modalidad"] = (
+        extraer_valor_etiquetado(lineas, "Modalidad") or detalle["modalidad"]
+    )
+    return detalle
+
+
+def parsear_detalle_generico(html: str, titulo_fallback: str) -> dict[str, str]:
+    """Extrae datos visibles con selectores comunes de páginas de empleo."""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "nav", "footer", "header"]):
+        tag.decompose()
+
+    h1 = soup.find("h1")
+    titulo = " ".join(h1.get_text(" ", strip=True).split()) if h1 else ""
+    if not titulo and titulo_fallback:
+        titulo = titulo_fallback
+    elif not titulo and soup.title:
+        titulo = " ".join(soup.title.get_text(" ", strip=True).split())
+
+    main = soup.find("main") or soup.body or soup
+    lineas = [
+        " ".join(line.split())
+        for line in main.get_text("\n", strip=True).splitlines()
+        if line.strip()
+    ]
+
+    ubicacion = ""
+    modalidad = ""
+    for elemento in soup.select('[itemprop="jobLocation"], [class*="location"], [class*="ubicacion"]'):
+        ubicacion = " ".join(elemento.get_text(" ", strip=True).split())
+        if ubicacion:
+            break
+    for linea in lineas[:20]:
+        low = linea.lower()
+        if not modalidad and any(m in low for m in ["híbr", "hibr", "presencial", "remoto", "hybrid", "remote"]):
+            modalidad = linea
+        if not ubicacion and ("argentina" in low or "," in linea) and len(linea) < 90:
+            ubicacion = linea
+
+    descripcion = " | ".join(lineas)[:4000]
+    return {
+        "puesto": titulo or titulo_fallback or "Sin título",
+        "ubicacion": ubicacion,
+        "modalidad": modalidad,
+        "descripcion": descripcion,
+    }
+
+
+def tipo_portal(url: str) -> str:
+    host = (urlparse(url).hostname or "").lower()
+    if host == "hiringroom.com" or host.endswith(".hiringroom.com"):
+        return "hiringroom"
+    if host.endswith(".pandape.computrabajo.com"):
+        return "pandape"
+    if host == "empleos.supermercadosdia.com.ar":
+        return "dia"
+    if host == "oportunidades.ypf.com":
+        return "ypf"
+    if host == "career4.successfactors.com":
+        return "successfactors"
+    if host.endswith(".myworkdayjobs.com"):
+        return "workday"
+    return "generico"
+
+
+def normalizar_url_generica(url: str) -> str:
+    """Conserva parámetros funcionales de portales que identifican la vacante por query."""
+    parsed = urlparse(url.strip())
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if not key.lower().startswith("utm_")
+        and key.lower() not in {"fbclid", "gclid", "msclkid"}
+    ]
+    limpia = parsed._replace(
+        path=parsed.path.rstrip("/") or "/",
+        query=urlencode(query, doseq=True),
+        fragment="",
+    )
+    return urlunparse(limpia)
+
+
+def normalizar_url_empleo(url: str) -> str:
+    if tipo_portal(url) == "hiringroom":
+        return normalizar_url(url)
+    return normalizar_url_generica(url)
+
+
+ADAPTADORES = {
+    "hiringroom": (extraer_links_vacantes, parsear_detalle_vacante),
+    "pandape": (extraer_links_vacantes_pandape, parsear_detalle_pandape),
+    "dia": (extraer_links_vacantes_generico, parsear_detalle_dia),
+    "ypf": (extraer_links_vacantes_generico, parsear_detalle_ypf),
+    "successfactors": (extraer_links_vacantes_generico, parsear_detalle_generico),
+    "workday": (extraer_links_vacantes_generico, parsear_detalle_generico),
+    "generico": (extraer_links_vacantes_generico, parsear_detalle_generico),
+}
+
+
+def ejecutar_scraping(marcas_seleccionadas: list[str] | None = None) -> None:
+    marcas = filtrar_marcas(cargar_marcas(MARCAS_CSV), marcas_seleccionadas)
     base = cargar_base_existente(BASE_CSV)
     hoy = datetime.now().strftime("%Y-%m-%d")
     nuevos_total = 0
+    print(f"[INFO] Empresas a consultar: {len(marcas)}")
 
     try:
         with sync_playwright() as p:
@@ -169,18 +454,30 @@ def ejecutar_scraping() -> None:
                 for item in marcas:
                     marca = item["marca"]
                     board_url = item["link"]
-                    print(f"[INFO] Revisando {marca}: {board_url}")
+                    tipo = tipo_portal(board_url)
+                    extraer_links, parsear_detalle = ADAPTADORES[tipo]
+                    print(f"[INFO] Revisando {marca} ({tipo}): {board_url}")
 
                     try:
-                        page.goto(board_url, wait_until="networkidle", timeout=30000)
+                        respuesta = page.goto(board_url, wait_until="networkidle", timeout=30000)
                         page.wait_for_timeout(1500)
+                        if tipo != "hiringroom" and respuesta and respuesta.status in {401, 403, 429}:
+                            print(f"[WARN] Acceso denegado o limitado para {marca} (HTTP {respuesta.status}); se omite.")
+                            continue
                         board_html = page.content()
                     except Exception as exc:
                         print(f"[ERROR] No se pudo cargar el tablero de {marca}: {exc}")
                         continue
 
-                    vacantes = extraer_links_vacantes(board_html, board_url)
-                    print(f"[INFO] {len(vacantes)} enlaces detectados en {marca}")
+                    vacantes = extraer_links(board_html, board_url)
+                    if not vacantes and tipo == "successfactors":
+                        texto_tablero = BeautifulSoup(board_html, "html.parser").get_text(" ", strip=True).lower()
+                        if "javascript is turned off" in texto_tablero:
+                            print(f"[WARN] {marca} requiere contenido JavaScript que no se pudo cargar; se omite.")
+                        else:
+                            print(f"[WARN] No se detectaron vacantes en {marca}; revisar acceso o estructura del portal.")
+                    else:
+                        print(f"[INFO] {len(vacantes)} enlaces detectados en {marca}")
 
                     nuevos_marca = 0
                     for titulo_tentativo, job_url in vacantes:
@@ -189,10 +486,19 @@ def ejecutar_scraping() -> None:
                             continue
 
                         try:
-                            page.goto(job_url, wait_until="networkidle", timeout=30000)
+                            respuesta = page.goto(job_url, wait_until="networkidle", timeout=30000)
                             page.wait_for_timeout(1000)
-                            job_html = page.content()
-                            detalle = parsear_detalle_vacante(job_html, titulo_tentativo)
+                            if tipo != "hiringroom" and respuesta and respuesta.status in {401, 403, 429}:
+                                print(f"[WARN] Acceso denegado o limitado para leer {job_url} (HTTP {respuesta.status}); se conserva el título del listado.")
+                                detalle = {
+                                    "puesto": titulo_tentativo or "Sin título",
+                                    "ubicacion": "",
+                                    "modalidad": "",
+                                    "descripcion": "",
+                                }
+                            else:
+                                job_html = page.content()
+                                detalle = parsear_detalle(job_html, titulo_tentativo)
                         except Exception as exc:
                             print(f"[WARN] Error leyendo detalle {job_url}: {exc}")
                             detalle = {
@@ -230,4 +536,17 @@ def ejecutar_scraping() -> None:
 
 
 if __name__ == "__main__":
-    ejecutar_scraping()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--marcas-json", help="Lista JSON de empresas a consultar; por defecto, todas")
+    argumentos = parser.parse_args()
+    marcas_seleccionadas = None
+    if argumentos.marcas_json:
+        try:
+            marcas_seleccionadas = json.loads(argumentos.marcas_json)
+        except json.JSONDecodeError as exc:
+            parser.error(f"--marcas-json no contiene JSON válido: {exc}")
+        if not isinstance(marcas_seleccionadas, list) or any(
+            not isinstance(marca, str) for marca in marcas_seleccionadas
+        ):
+            parser.error("--marcas-json debe ser una lista JSON de nombres")
+    ejecutar_scraping(marcas_seleccionadas)

@@ -128,9 +128,6 @@ def agregar_marca(marca, link):
     parsed = urlparse(link)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("Ingresá un link válido que comience con http:// o https://")
-    host = (parsed.hostname or "").lower()
-    if host != "hiringroom.com" and not host.endswith(".hiringroom.com"):
-        raise ValueError("El link debe ser de un portal de HiringRoom")
 
     with CSV_LOCK:
         filas = cargar_marcas()
@@ -150,10 +147,13 @@ def agregar_marca(marca, link):
             escritor.writerow({"marca": marca, "link": link})
 
 
-def ejecutar_scraper():
+def ejecutar_scraper(marcas=None):
     try:
+        comando = [sys.executable, "-u", str(SCRIPT_DIR / "scraper_hiringroom.py")]
+        if marcas:
+            comando.extend(["--marcas-json", json.dumps(marcas, ensure_ascii=False)])
         proceso = subprocess.Popen(
-            [sys.executable, "-u", str(SCRIPT_DIR / "scraper_hiringroom.py")],
+            comando,
             cwd=SCRIPT_DIR,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -182,18 +182,41 @@ def ejecutar_scraper():
             SCRAPER_STATE["finished_at"] = datetime.now().isoformat(timespec="seconds")
 
 
-def iniciar_scraper():
+def validar_marcas_scraper(marcas):
+    if marcas is None:
+        return []
+    if not isinstance(marcas, list) or any(not isinstance(marca, str) for marca in marcas):
+        raise ValueError("La selección de empresas debe ser una lista de nombres")
+
+    disponibles = {
+        fila["marca"].casefold(): fila["marca"]
+        for fila in cargar_marcas()
+    }
+    seleccionadas = []
+    for marca in marcas:
+        nombre = marca.strip()
+        if not nombre or nombre.casefold() not in disponibles:
+            raise ValueError(f"La empresa seleccionada no está registrada: {marca}")
+        canonica = disponibles[nombre.casefold()]
+        if canonica not in seleccionadas:
+            seleccionadas.append(canonica)
+    return seleccionadas
+
+
+def iniciar_scraper(marcas=None):
+    marcas = validar_marcas_scraper(marcas)
     with SCRAPER_LOCK:
         if SCRAPER_STATE["status"] == "running":
             return False
+        detalle = ", ".join(marcas) if marcas else "todas las empresas"
         SCRAPER_STATE.update({
             "status": "running",
             "started_at": datetime.now().isoformat(timespec="seconds"),
             "finished_at": None,
             "return_code": None,
-            "output": ["[INFO] Iniciando actualización de empleos..."],
+            "output": [f"[INFO] Iniciando actualización para {detalle}..."],
         })
-        threading.Thread(target=ejecutar_scraper, daemon=True).start()
+        threading.Thread(target=ejecutar_scraper, args=(marcas,), daemon=True).start()
         return True
 
 
@@ -250,7 +273,12 @@ class EmpleosHandler(BaseHTTPRequestHandler):
             return
 
         if ruta == "/api/scraper":
-            if not iniciar_scraper():
+            try:
+                iniciado = iniciar_scraper(datos.get("marcas"))
+            except ValueError as exc:
+                self.enviar_json(400, {"error": str(exc)})
+                return
+            if not iniciado:
                 self.enviar_json(409, {"error": "El scraper ya está ejecutándose"})
                 return
             self.enviar_json(202, obtener_estado_scraper())
