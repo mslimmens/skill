@@ -93,6 +93,7 @@ class AdaptadoresScraperTests(unittest.TestCase):
         html = """
         <a href="/jobs/123">Ver empleo</a>
         <a href="/jobs?jobId=789">Data Engineer</a>
+        <a href="/search?q=&sortColumn=sort_title">Título</a>
         <a href="/about">Nosotros</a>
         <a href="https://otro.example/jobs/456">Postular</a>
         """
@@ -107,6 +108,32 @@ class AdaptadoresScraperTests(unittest.TestCase):
                 ("Ver empleo", "https://empresa.example/jobs/123"),
                 ("Data Engineer", "https://empresa.example/jobs?jobId=789"),
             ],
+        )
+
+    def test_extrae_vacantes_embebidas_de_loginter(self):
+        html = """
+        <h2>Analista de Ingeniería Operativa</h2>
+        <p>Descripción operativa.</p>
+        <h2>Soporte Técnico IT - Semi Senior</h2>
+        <p>Descripción técnica.</p>
+        """
+
+        vacantes = scraper.extraer_links_vacantes_loginter(
+            html, "https://www.loginter.com.ar/busquedasactivas"
+        )
+
+        self.assertEqual(
+            vacantes,
+            [
+                ("Analista de Ingeniería Operativa",
+                 "https://www.loginter.com.ar/busquedasactivas?puesto=analista-de-ingenieria-operativa"),
+                ("Soporte Técnico IT - Semi Senior",
+                 "https://www.loginter.com.ar/busquedasactivas?puesto=soporte-tecnico-it-semi-senior"),
+            ],
+        )
+        self.assertEqual(
+            scraper.tipo_portal("https://www.loginter.com.ar/busquedasactivas"),
+            "loginter",
         )
 
     def test_normaliza_tracking_sin_perder_id_de_vacante_generica(self):

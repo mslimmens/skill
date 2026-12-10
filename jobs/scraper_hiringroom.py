@@ -3,6 +3,7 @@ import csv
 import json
 import re
 import time
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
@@ -183,7 +184,7 @@ def extraer_links_vacantes_generico(html: str, base_url: str) -> list[tuple[str,
     host_base = (urlparse(base_url).hostname or "").lower()
     rutas_listado = {
         "/career", "/careers", "/empleo", "/empleos", "/job", "/jobs",
-        "/vacante", "/vacantes", "/positions", "/openings",
+        "/vacante", "/vacantes", "/positions", "/openings", "/search",
     }
     indicadores = (
         "job", "career", "vacan", "emple", "position", "opening",
@@ -384,10 +385,78 @@ def parsear_detalle_generico(html: str, titulo_fallback: str) -> dict[str, str]:
     }
 
 
+def extraer_links_vacantes_loginter(html: str, base_url: str) -> list[tuple[str, str]]:
+    """Extrae las búsquedas que Loginter publica directamente en su página Wix."""
+    soup = BeautifulSoup(html, "html.parser")
+    encontrados: list[tuple[str, str]] = []
+    vistos: set[str] = set()
+
+    for h2 in soup.find_all("h2"):
+        titulo = " ".join(h2.get_text(" ", strip=True).split())
+        if not titulo or titulo in vistos:
+            continue
+        vistos.add(titulo)
+        titulo_ascii = unicodedata.normalize("NFKD", titulo).encode("ascii", "ignore").decode("ascii")
+        slug = re.sub(r"[^a-z0-9]+", "-", titulo_ascii.casefold()).strip("-")
+        encontrados.append((titulo, f"{base_url.rstrip('/')}?puesto={slug}"))
+
+    return encontrados
+
+
+def parsear_detalle_loginter(html: str, titulo_fallback: str) -> dict[str, str]:
+    """Aisla la descripción de una búsqueda dentro del listado completo de Loginter."""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "nav", "footer", "header"]):
+        tag.decompose()
+
+    titulos = [
+        " ".join(h2.get_text(" ", strip=True).split())
+        for h2 in soup.find_all("h2")
+    ]
+    if titulo_fallback not in titulos:
+        return parsear_detalle_generico(html, titulo_fallback)
+
+    main = soup.find("main") or soup.body or soup
+    lineas = [
+        " ".join(line.split())
+        for line in main.get_text("\n", strip=True).splitlines()
+        if line.strip()
+    ]
+    indice = next((i for i, linea in enumerate(lineas) if linea == titulo_fallback), -1)
+    if indice < 0:
+        return parsear_detalle_generico(html, titulo_fallback)
+
+    indice_fin = len(lineas)
+    for titulo in titulos:
+        if titulo == titulo_fallback:
+            continue
+        try:
+            indice_titulo = lineas.index(titulo, indice + 1)
+            indice_fin = min(indice_fin, indice_titulo)
+        except ValueError:
+            pass
+
+    ubicacion = ""
+    for linea in reversed(lineas[max(0, indice - 5):indice]):
+        if 1 < len(linea) < 90:
+            ubicacion = linea
+            break
+
+    descripcion = " | ".join(lineas[indice:indice_fin])[:4000]
+    return {
+        "puesto": titulo_fallback,
+        "ubicacion": ubicacion,
+        "modalidad": "Presencial" if "presencial" in descripcion.lower() else "",
+        "descripcion": descripcion,
+    }
+
+
 def tipo_portal(url: str) -> str:
     host = (urlparse(url).hostname or "").lower()
     if host == "hiringroom.com" or host.endswith(".hiringroom.com"):
         return "hiringroom"
+    if host == "www.loginter.com.ar" or host == "loginter.com.ar":
+        return "loginter"
     if host.endswith(".pandape.computrabajo.com"):
         return "pandape"
     if host == "empleos.supermercadosdia.com.ar":
@@ -429,6 +498,7 @@ ADAPTADORES = {
     "pandape": (extraer_links_vacantes_pandape, parsear_detalle_pandape),
     "dia": (extraer_links_vacantes_generico, parsear_detalle_dia),
     "ypf": (extraer_links_vacantes_generico, parsear_detalle_ypf),
+    "loginter": (extraer_links_vacantes_loginter, parsear_detalle_loginter),
     "successfactors": (extraer_links_vacantes_generico, parsear_detalle_generico),
     "workday": (extraer_links_vacantes_generico, parsear_detalle_generico),
     "generico": (extraer_links_vacantes_generico, parsear_detalle_generico),
@@ -459,7 +529,8 @@ def ejecutar_scraping(marcas_seleccionadas: list[str] | None = None) -> None:
                     print(f"[INFO] Revisando {marca} ({tipo}): {board_url}")
 
                     try:
-                        respuesta = page.goto(board_url, wait_until="networkidle", timeout=30000)
+                        espera = "domcontentloaded" if tipo in {"generico", "loginter"} else "networkidle"
+                        respuesta = page.goto(board_url, wait_until=espera, timeout=30000)
                         page.wait_for_timeout(1500)
                         if tipo != "hiringroom" and respuesta and respuesta.status in {401, 403, 429}:
                             print(f"[WARN] Acceso denegado o limitado para {marca} (HTTP {respuesta.status}); se omite.")
@@ -486,7 +557,8 @@ def ejecutar_scraping(marcas_seleccionadas: list[str] | None = None) -> None:
                             continue
 
                         try:
-                            respuesta = page.goto(job_url, wait_until="networkidle", timeout=30000)
+                            espera = "domcontentloaded" if tipo in {"generico", "loginter"} else "networkidle"
+                            respuesta = page.goto(job_url, wait_until=espera, timeout=30000)
                             page.wait_for_timeout(1000)
                             if tipo != "hiringroom" and respuesta and respuesta.status in {401, 403, 429}:
                                 print(f"[WARN] Acceso denegado o limitado para leer {job_url} (HTTP {respuesta.status}); se conserva el título del listado.")
